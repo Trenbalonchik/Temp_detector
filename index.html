@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Температура і вологість</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@300;500&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #0d1520;
+    --panel: #141f2e;
+    --track: #223247;
+    --text: #e8eef6;
+    --muted: #7d8da3;
+    --hum: #3fc1e8;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Unbounded", system-ui, sans-serif;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+  }
+  main {
+    width: 100%;
+    max-width: 880px;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 20px;
+  }
+  section {
+    background: var(--panel);
+    border-radius: 28px;
+    padding: 36px 24px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 340px;
+  }
+  h2 {
+    margin: 0 0 20px;
+    font-size: 1rem;
+    font-weight: 300;
+    color: var(--muted);
+  }
+
+  /* Температура */
+  #temp {
+    font-size: clamp(3.4rem, 11vw, 6.2rem);
+    font-weight: 500;
+    line-height: 1;
+    letter-spacing: -0.03em;
+    color: hsl(130 80% 58%);
+    text-shadow: 0 0 40px currentColor;
+    transition: color 1.2s ease;
+    font-variant-numeric: tabular-nums;
+  }
+  #temp small { font-size: 0.38em; font-weight: 300; letter-spacing: 0; margin-left: 0.15em; }
+
+  /* Вологість */
+  .ring { position: relative; width: min(220px, 60vw); aspect-ratio: 1; }
+  .ring svg { width: 100%; height: 100%; transform: rotate(-90deg); }
+  .ring circle { fill: none; stroke-width: 14; }
+  .ring .track { stroke: var(--track); }
+  .ring .fill {
+    stroke: var(--hum);
+    stroke-linecap: round;
+    stroke-dasharray: 339.292;      /* 2·π·54 */
+    stroke-dashoffset: 339.292;
+    transition: stroke-dashoffset 1.2s ease;
+    filter: drop-shadow(0 0 8px rgba(63, 193, 232, 0.5));
+  }
+  .ring .value {
+    position: absolute; inset: 0;
+    display: flex; align-items: center; justify-content: center;
+    font-size: clamp(1.9rem, 7vw, 2.8rem);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+  .ring .value small { font-size: 0.45em; font-weight: 300; margin-left: 0.1em; color: var(--muted); }
+
+  footer {
+    grid-column: 1 / -1;
+    text-align: center;
+    font-size: 0.8rem;
+    font-weight: 300;
+    color: var(--muted);
+  }
+  footer.stale { color: #e8a24a; }
+
+  @media (max-width: 640px) {
+    main { grid-template-columns: 1fr; }
+    section { min-height: 260px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    #temp, .ring .fill { transition: none; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <section aria-label="Температура">
+    <h2>Температура</h2>
+    <div id="temp">--<small>°C</small></div>
+  </section>
+
+  <section aria-label="Вологість">
+    <h2>Вологість</h2>
+    <div class="ring">
+      <svg viewBox="0 0 120 120" aria-hidden="true">
+        <circle class="track" cx="60" cy="60" r="54"/>
+        <circle class="fill" id="arc" cx="60" cy="60" r="54"/>
+      </svg>
+      <div class="value" id="hum">--<small>%</small></div>
+    </div>
+  </section>
+
+  <footer id="status">Очікуємо дані…</footer>
+</main>
+
+<script>
+  // ---- Налаштування ----
+  const CHANNEL_ID = "3579403"; // ID каналу ThingSpeak
+  const TEMP_FIELD = "field1";          // поле з температурою
+  const HUM_FIELD  = "field2";          // поле з вологістю
+  const REFRESH_MS = 20000;             // як часто оновлювати
+  const STALE_MIN  = 5;                 // через скільки хвилин дані вважати застарілими
+  // Діапазон кольору: синій при TEMP_MIN і нижче, червоний при TEMP_MAX і вище
+  const TEMP_MIN = 0, TEMP_MAX = 40;
+  // ----------------------
+
+  const DEMO = CHANNEL_ID.startsWith("ВАШ");
+  const tempEl = document.getElementById("temp");
+  const humEl = document.getElementById("hum");
+  const arc = document.getElementById("arc");
+  const statusEl = document.getElementById("status");
+  const CIRC = 2 * Math.PI * 54;
+
+  function tempColor(t) {
+    const p = Math.min(1, Math.max(0, (t - TEMP_MIN) / (TEMP_MAX - TEMP_MIN)));
+    const hue = 220 * (1 - p);          // 220 синій → 110 зелений → 0 червоний
+    return `hsl(${hue.toFixed(0)} 85% 58%)`;
+  }
+
+  function render(t, h, time) {
+    tempEl.innerHTML = `${t.toFixed(1)}<small>°C</small>`;
+    tempEl.style.color = tempColor(t);
+
+    const hp = Math.min(100, Math.max(0, h));
+    humEl.innerHTML = `${hp.toFixed(0)}<small>%</small>`;
+    arc.style.strokeDashoffset = CIRC * (1 - hp / 100);
+
+    if (DEMO) {
+      statusEl.textContent = "Демо-режим: вкажіть CHANNEL_ID у коді сторінки";
+      statusEl.classList.remove("stale");
+    } else {
+      const ageMin = (Date.now() - time.getTime()) / 60000;
+      statusEl.textContent = "Оновлено: " + time.toLocaleString("uk-UA");
+      statusEl.classList.toggle("stale", ageMin > STALE_MIN);
+    }
+  }
+
+  async function update() {
+    try {
+      const r = await fetch(`https://api.thingspeak.com/channels/${CHANNEL_ID}/feeds/last.json`);
+      if (!r.ok) throw new Error(r.status);
+      const d = await r.json();
+      const t = parseFloat(d[TEMP_FIELD]);
+      const h = parseFloat(d[HUM_FIELD]);
+      if (isNaN(t) || isNaN(h)) throw new Error("no data");
+      render(t, h, new Date(d.created_at));
+    } catch (e) {
+      statusEl.textContent = "Не вдалося отримати дані";
+      statusEl.classList.add("stale");
+    }
+  }
+
+  // Демо: плавно змінює значення, щоб побачити кольори й заповнення кола
+  let demoT = 8, demoH = 45, dir = 1;
+  function demo() {
+    demoT += dir * 1.3;
+    if (demoT > 38 || demoT < -2) dir *= -1;
+    demoH = 50 + 40 * Math.sin(demoT / 6);
+    render(demoT, demoH, new Date());
+  }
+
+  if (DEMO) { demo(); setInterval(demo, 1500); }
+  else { update(); setInterval(update, REFRESH_MS); }
+</script>
+</body>
+</html>
